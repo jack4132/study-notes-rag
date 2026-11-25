@@ -17,3 +17,4 @@ import os
 
 EMBEDDING_MODEL = "text-embedding-3-small"
 CHAT_MODEL = "gpt-4o-mini"
+VISION_MODEL = "gpt-4o"  # needed for image/OCR reading - gpt-4o-mini has no vision support

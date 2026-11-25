@@ -12,7 +12,7 @@ Test:
     http://localhost:8000/docs   (interactive API docs)
 """
 
-from fastapi import FastAPI, UploadFile, File
+from fastapi import FastAPI, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -22,7 +22,7 @@ import shutil
 
 from rag_chain import ask, ask_stream
 from list_sources import list_sources
-from ingest import ingest_single_file
+from ingest import ingest_single_file, ingest_single_file_advanced
 
 DATA_DIR = Path("data")
 DATA_DIR.mkdir(exist_ok=True)
@@ -105,11 +105,20 @@ def list_documents():
 
 
 @app.post("/api/upload")
-async def upload_document(file: UploadFile = File(...)):
+async def upload_document(file: UploadFile = File(...), mode: str = Form("basic")):
     """
     Accepts a PDF file upload, saves it to data/, runs ingestion
     (split + embed + store in ChromaDB), returns how many chunks were
     created. This is what powers "upload a document" in the frontend.
+
+    mode:
+      "basic"    - fast, free, reads the PDF's text layer (pypdf).
+                   Works great for normal digitally-created PDFs.
+      "advanced" - slower, small OpenAI cost per page, renders each
+                   page as an image and reads it visually (gpt-4o
+                   vision). Use for scanned PDFs or documents with
+                   broken/garbled text layers (complex embedded fonts,
+                   some Indic-script documents, etc).
     """
     if not file.filename.lower().endswith(".pdf"):
         return {"error": "Only PDF files are supported right now."}
@@ -118,10 +127,14 @@ async def upload_document(file: UploadFile = File(...)):
     with open(save_path, "wb") as f:
         shutil.copyfileobj(file.file, f)
 
-    chunk_count = ingest_single_file(str(save_path))
+    if mode == "advanced":
+        chunk_count = ingest_single_file_advanced(str(save_path))
+    else:
+        chunk_count = ingest_single_file(str(save_path))
 
     return {
         "filename": file.filename,
         "chunks_created": chunk_count,
+        "mode": mode,
         "status": "ingested",
     }

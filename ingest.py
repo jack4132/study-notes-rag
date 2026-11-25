@@ -11,14 +11,18 @@ and can also be run standalone to bulk-ingest everything in data/:
 """
 
 import re
+import base64
 from collections import Counter
 from pathlib import Path
 
+import fitz  # PyMuPDF - pure Python, no system binary needed (unlike pdftoppm)
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_openai import OpenAIEmbeddings
+from langchain_openai import OpenAIEmbeddings, ChatOpenAI
 from langchain_chroma import Chroma
-from openai_clients import EMBEDDING_MODEL
+from langchain_core.documents import Document
+from langchain_core.messages import HumanMessage
+from openai_clients import EMBEDDING_MODEL, VISION_MODEL
 
 # ---- Config ----
 DATA_DIR = Path("data")
@@ -118,9 +122,85 @@ def embed_and_store(chunks):
 def ingest_single_file(file_path: str) -> int:
     """
     Public function for API use: ingest ONE file (already saved to disk),
-    returns number of chunks created. Used by /api/upload.
+    returns number of chunks created. Used by /api/upload (mode=basic).
     """
     docs = load_single_pdf(file_path)
+    chunks = split_documents(docs)
+    embed_and_store(chunks)
+    return len(chunks)
+
+
+# ---- Advanced ingestion: vision-based OCR fallback ----
+# For PDFs with broken/unreliable text layers (e.g. custom embedded fonts,
+# scanned pages, complex scripts with incomplete Unicode mapping) - renders
+# each page as an image and reads it visually via gpt-4o vision, instead of
+# relying on the PDF's (possibly corrupted) internal text data.
+
+def render_pdf_pages_to_images(file_path: str, dpi: int = 150):
+    """Renders each page of a PDF to PNG image bytes using PyMuPDF."""
+    doc = fitz.open(file_path)
+    zoom = dpi / 72  # PyMuPDF's default is 72 dpi
+    matrix = fitz.Matrix(zoom, zoom)
+    images = []
+    for page in doc:
+        pix = page.get_pixmap(matrix=matrix)
+        images.append(pix.tobytes("png"))
+    doc.close()
+    return images
+
+
+def extract_text_from_image(image_bytes: bytes, llm_vision) -> str:
+    """Sends one page image to gpt-4o vision, asks for a plain transcription."""
+    b64 = base64.b64encode(image_bytes).decode("utf-8")
+    message = HumanMessage(content=[
+        {
+            "type": "text",
+            "text": (
+                "Transcribe ALL visible text from this page exactly as "
+                "written, preserving reading order and original language/"
+                "script. Output ONLY the transcribed text, no commentary, "
+                "no translation, no explanation."
+            ),
+        },
+        {
+            "type": "image_url",
+            "image_url": {"url": f"data:image/png;base64,{b64}"},
+        },
+    ])
+    response = llm_vision.invoke([message])
+    return response.content
+
+
+def load_single_pdf_advanced(file_path: str):
+    """
+    Vision-OCR version of load_single_pdf(). Returns one Document per page,
+    same shape as the basic loader, so it plugs into the same
+    split_documents()/embed_and_store() pipeline downstream.
+    """
+    file_path = Path(file_path)
+    images = render_pdf_pages_to_images(str(file_path))
+    llm_vision = ChatOpenAI(model=VISION_MODEL, temperature=0)
+
+    docs = []
+    for i, image_bytes in enumerate(images):
+        text = extract_text_from_image(image_bytes, llm_vision)
+        docs.append(Document(
+            page_content=text,
+            metadata={"source": file_path.name, "page": i},
+        ))
+        print(f"  OCR'd page {i + 1}/{len(images)} of {file_path.name}")
+
+    return docs
+
+
+def ingest_single_file_advanced(file_path: str) -> int:
+    """
+    Public function for API use: ingest ONE file using vision-OCR instead
+    of the PDF's text layer. Slower and has a small OpenAI cost per page,
+    but works on documents where ingest_single_file() fails/garbles text.
+    Used by /api/upload (mode=advanced).
+    """
+    docs = load_single_pdf_advanced(file_path)
     chunks = split_documents(docs)
     embed_and_store(chunks)
     return len(chunks)
