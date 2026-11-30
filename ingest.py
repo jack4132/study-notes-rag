@@ -61,21 +61,24 @@ def remove_repeated_boilerplate(pages):
     return pages
 
 
-def load_single_pdf(file_path: str):
-    """Load one PDF, clean boilerplate, tag metadata with filename."""
+def load_single_pdf(file_path: str, owner_id: str):
+    """Load one PDF, clean boilerplate, tag metadata with filename + owner."""
     file_path = Path(file_path)
     loader = PyPDFLoader(str(file_path))
     docs = loader.load()  # one Document object per page
 
     for doc in docs:
         doc.metadata["source"] = file_path.name
+        doc.metadata["owner_id"] = owner_id
 
     docs = remove_repeated_boilerplate(docs)
     return docs
 
 
-def load_documents():
-    """Load every PDF in data/ folder (bulk mode for standalone script)."""
+def load_documents(owner_id: str = "cli-bulk-import"):
+    """Load every PDF in data/ folder (bulk mode for standalone script).
+    `owner_id` defaults to a fixed CLI tag since this path has no logged-in
+    user - only used for manual/admin bulk ingestion via `python ingest.py`."""
     all_docs = []
     pdf_files = list(DATA_DIR.glob("*.pdf"))
 
@@ -83,7 +86,7 @@ def load_documents():
         raise FileNotFoundError(f"No PDF files found in {DATA_DIR}/")
 
     for pdf_path in pdf_files:
-        docs = load_single_pdf(str(pdf_path))
+        docs = load_single_pdf(str(pdf_path), owner_id)
         all_docs.extend(docs)
         print(f"Loaded {len(docs)} pages from {pdf_path.name}")
 
@@ -119,12 +122,14 @@ def embed_and_store(chunks):
     return vectorstore
 
 
-def ingest_single_file(file_path: str) -> int:
+def ingest_single_file(file_path: str, owner_id: str) -> int:
     """
     Public function for API use: ingest ONE file (already saved to disk),
     returns number of chunks created. Used by /api/upload (mode=basic).
+    Every chunk is tagged with `owner_id` so retrieval/listing can be
+    scoped to just this user's documents.
     """
-    docs = load_single_pdf(file_path)
+    docs = load_single_pdf(file_path, owner_id)
     chunks = split_documents(docs)
     embed_and_store(chunks)
     return len(chunks)
@@ -171,7 +176,7 @@ def extract_text_from_image(image_bytes: bytes, llm_vision) -> str:
     return response.content
 
 
-def load_single_pdf_advanced(file_path: str):
+def load_single_pdf_advanced(file_path: str, owner_id: str):
     """
     Vision-OCR version of load_single_pdf(). Returns one Document per page,
     same shape as the basic loader, so it plugs into the same
@@ -186,21 +191,22 @@ def load_single_pdf_advanced(file_path: str):
         text = extract_text_from_image(image_bytes, llm_vision)
         docs.append(Document(
             page_content=text,
-            metadata={"source": file_path.name, "page": i},
+            metadata={"source": file_path.name, "page": i, "owner_id": owner_id},
         ))
         print(f"  OCR'd page {i + 1}/{len(images)} of {file_path.name}")
 
     return docs
 
 
-def ingest_single_file_advanced(file_path: str) -> int:
+def ingest_single_file_advanced(file_path: str, owner_id: str) -> int:
     """
     Public function for API use: ingest ONE file using vision-OCR instead
     of the PDF's text layer. Slower and has a small OpenAI cost per page,
     but works on documents where ingest_single_file() fails/garbles text.
-    Used by /api/upload (mode=advanced).
+    Used by /api/upload (mode=advanced). Tagged with `owner_id` same as
+    the basic path.
     """
-    docs = load_single_pdf_advanced(file_path)
+    docs = load_single_pdf_advanced(file_path, owner_id)
     chunks = split_documents(docs)
     embed_and_store(chunks)
     return len(chunks)

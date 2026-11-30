@@ -14,6 +14,14 @@ both embeddings and chat model instances.
 """
 
 import os
+from dotenv import load_dotenv
+
+# Loaded here (not just in main.py) because rag_chain.py, ingest.py, and
+# list_sources.py can all also be run standalone as CLI scripts
+# (`python rag_chain.py`, etc.), not just imported by the FastAPI app -
+# this is the common import both of them hit first, so it's the one
+# reliable place to guarantee .env is loaded before OPENAI_API_KEY is read.
+load_dotenv()
 
 EMBEDDING_MODEL = "text-embedding-3-small"
 CHAT_MODEL = "gpt-4o-mini"

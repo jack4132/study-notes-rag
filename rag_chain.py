@@ -30,15 +30,20 @@ vectorstore = Chroma(
 retriever = vectorstore.as_retriever(search_kwargs={"k": TOP_K})
 
 
-def get_retriever(source: Optional[str] = None):
+def get_retriever(owner_id: str, source: Optional[str] = None):
     """
-    Returns a retriever scoped to ONE document if `source` (filename) is
-    given, otherwise searches across all documents. This is how the
-    frontend's document picker scopes Q&A to a specific uploaded file.
+    Returns a retriever scoped to ONE user's documents (`owner_id` is
+    mandatory - this is what prevents one user's notes from leaking into
+    another user's answers). Optionally also scoped to ONE document within
+    that user's library if `source` (filename) is given.
     """
-    search_kwargs = {"k": TOP_K}
     if source:
-        search_kwargs["filter"] = {"source": source}
+        search_kwargs = {
+            "k": TOP_K,
+            "filter": {"$and": [{"owner_id": owner_id}, {"source": source}]},
+        }
+    else:
+        search_kwargs = {"k": TOP_K, "filter": {"owner_id": owner_id}}
     return vectorstore.as_retriever(search_kwargs=search_kwargs)
 
 # ---- 2. Prompt template that forces grounded answers + citations ----
@@ -96,9 +101,10 @@ def format_docs(docs):
 # ---- 4. The chain (LCEL - LangChain Expression Language) ----
 # Reads right to left conceptually: question -> retriever -> format ->
 # prompt -> llm -> parse to plain string.
-def build_chain(source: Optional[str] = None):
-    """Builds the LCEL chain using a retriever scoped to `source` if given."""
-    scoped_retriever = get_retriever(source)
+def build_chain(owner_id: str, source: Optional[str] = None):
+    """Builds the LCEL chain using a retriever scoped to `owner_id` (and
+    optionally further scoped to `source`) if given."""
+    scoped_retriever = get_retriever(owner_id, source)
     return (
         {"context": scoped_retriever | format_docs, "question": RunnablePassthrough()}
         | prompt
@@ -107,32 +113,34 @@ def build_chain(source: Optional[str] = None):
     )
 
 
-def ask(question: str, source: Optional[str] = None) -> str:
-    """Public function: ask a question, get a grounded, cited answer.
-    Pass `source` (a filename) to scope retrieval to just that document."""
-    chain = build_chain(source)
+def ask(question: str, owner_id: str, source: Optional[str] = None) -> str:
+    """Public function: ask a question, get a grounded, cited answer,
+    scoped to `owner_id`'s documents only. Pass `source` (a filename) to
+    further scope retrieval to just that document."""
+    chain = build_chain(owner_id, source)
     return chain.invoke(question)
 
 
-async def ask_stream(question: str, source: Optional[str] = None):
+async def ask_stream(question: str, owner_id: str, source: Optional[str] = None):
     """
     Async generator version - yields answer tokens one at a time as the
-    LLM generates them, instead of waiting for the full answer.
-    Used by the streaming API endpoint (SSE). Pass `source` to scope
-    retrieval to just that document.
+    LLM generates them, instead of waiting for the full answer. Used by
+    the streaming API endpoint (SSE). Scoped to `owner_id`'s documents,
+    optionally further scoped to `source`.
     """
-    chain = build_chain(source)
+    chain = build_chain(owner_id, source)
     async for chunk in chain.astream(question):
         yield chunk
 
 
 if __name__ == "__main__":
     print("Ask questions about your study notes. Type 'exit' to quit.\n")
+    print("(CLI test mode - using fixed owner_id 'cli-bulk-import')\n")
     while True:
         q = input("Q: ").strip()
         if q.lower() in ("exit", "quit"):
             break
         if not q:
             continue
-        answer = ask(q)
+        answer = ask(q, owner_id="cli-bulk-import")
         print(f"\nA: {answer}\n")

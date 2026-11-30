@@ -6,8 +6,11 @@ currently stored in ChromaDB. Can be run standalone (prints a report) or
 imported by main.py (just uses the vectorstore/list_sources function).
 """
 
+from dotenv import load_dotenv
 from langchain_openai import OpenAIEmbeddings
 from langchain_chroma import Chroma
+
+load_dotenv()
 
 CHROMA_DIR = "chroma_db"
 
@@ -15,9 +18,9 @@ embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
 vectorstore = Chroma(persist_directory=CHROMA_DIR, embedding_function=embeddings)
 
 
-def list_sources():
-    """Return {filename: chunk_count} for every document in the DB."""
-    all_data = vectorstore.get()
+def list_sources(owner_id: str):
+    """Return {filename: chunk_count} for every document owned by `owner_id`."""
+    all_data = vectorstore.get(where={"owner_id": owner_id})
     metadatas = all_data["metadatas"]
 
     sources = {}
@@ -28,8 +31,11 @@ def list_sources():
 
 
 if __name__ == "__main__":
-    sources = list_sources()
+    import sys
+    owner_id = sys.argv[1] if len(sys.argv) > 1 else "cli-bulk-import"
+    sources = list_sources(owner_id)
     total_chunks = sum(sources.values())
+    print(f"Owner: {owner_id}")
     print(f"Total chunks: {total_chunks}")
     print(f"Unique documents: {len(sources)}\n")
     for name, count in sorted(sources.items()):
